@@ -259,6 +259,14 @@
       <p class="status"><span id="scanStatus">מזהה את הדף</span><span class="dots"></span></p>
       <p class="status-sub" id="scanSub">קורא את כותרת העמוד ואת השורות הראשונות…</p>
     </div>
+    <div id="scanConfirm" class="err-box hidden">
+      <p class="status" id="confirmTitle"></p>
+      <p class="status-sub" id="confirmText"></p>
+      <div class="alt-row">
+        <button class="btn gold" id="confirmYesBtn">כן, זה הדף</button>
+        <button class="btn" id="confirmManualBtn">בחירה ידנית</button>
+      </div>
+    </div>
     <div id="scanError" class="err-box hidden">
       <p class="status" id="errTitle">לא הצלחנו לזהות את הדף</p>
       <p class="status-sub" id="errText"></p>
@@ -477,14 +485,14 @@ function compress(file){
     var img=new Image();
     img.onload=function(){
       try{
-        var max=1200, w=img.naturalWidth, h=img.naturalHeight;
+        var max=1800, w=img.naturalWidth, h=img.naturalHeight;
         var scale=Math.min(1, max/Math.max(w,h));
         var c=document.createElement("canvas");
         c.width=Math.max(1,Math.round(w*scale));
         c.height=Math.max(1,Math.round(h*scale));
         c.getContext("2d").drawImage(img,0,0,c.width,c.height);
         URL.revokeObjectURL(url);
-        resolve(c.toDataURL("image/jpeg",0.82));
+        resolve(c.toDataURL("image/jpeg",0.92));
       }catch(err){ URL.revokeObjectURL(url); reject(err); }
     };
     img.onerror=function(){ URL.revokeObjectURL(url); reject(new Error("bad image")); };
@@ -497,6 +505,7 @@ var identifying=false;
 function setScan(status,sub){
   $("scanBusy").classList.remove("hidden");
   $("scanError").classList.add("hidden");
+  $("scanConfirm").classList.add("hidden");
   $("scanLine").classList.remove("hidden");
   $("scanStatus").textContent=status;
   $("scanSub").textContent=sub;
@@ -504,6 +513,7 @@ function setScan(status,sub){
 function scanFail(title,text){
   $("scanBusy").classList.add("hidden");
   $("scanLine").classList.add("hidden");
+  $("scanConfirm").classList.add("hidden");
   $("scanError").classList.remove("hidden");
   $("errTitle").textContent=title;
   $("errText").textContent=text;
@@ -588,6 +598,16 @@ function normalizeAmud(a){
   if(a==="b"||a==="ב"||a==="2"||a==="עמוד ב") return "b";
   return "a";
 }
+function isLowConfidence(c){
+  if(c==null) return false;
+  if(typeof c==="string"){
+    var s=c.trim().toLowerCase();
+    return s==="low" || s==="נמוך" || s==="נמוכה";
+  }
+  if(typeof c==="number") return c<=1 ? c<0.7 : c<70;
+  return false;
+}
+var pendingIdent=null;
 function onIdentified(r){
   var t=findTractate(r.tractate_en, r.tractate_he);
   var daf=parseInt(r.daf,10);
@@ -599,13 +619,38 @@ function onIdentified(r){
   if(daf<2) daf=2;
   if(daf>t[2]) daf=t[2];
   var amud=normalizeAmud(r.amud);
-  addHistory(t,daf,amud,currentImage);
-  openDaf(t,daf,amud,{
+  var opts={
     identified:true,
     firstWords:r.first_words||"",
-    confidence:(typeof r.confidence==="number")?r.confidence:null
-  });
+    confidence:(r.confidence!=null)?r.confidence:null
+  };
+  if(isLowConfidence(r.confidence)){
+    pendingIdent={t:t,daf:daf,amud:amud,opts:opts};
+    $("scanBusy").classList.add("hidden");
+    $("scanLine").classList.add("hidden");
+    $("scanError").classList.add("hidden");
+    $("confirmTitle").textContent="זיהינו: מסכת "+t[1]+" · דף "+gematria(daf)+" ("+daf+") · עמוד "+(amud==="a"?"א":"ב")+" — נכון?";
+    $("confirmText").textContent=(opts.firstWords?
+      "הדף נפתח במילים: ״"+opts.firstWords+"״. ":"")+
+      "הזיהוי לא היה ודאי לגמרי, אז אשרו לפני שנפתח את הדף.";
+    $("scanConfirm").classList.remove("hidden");
+    return;
+  }
+  addHistory(t,daf,amud,currentImage);
+  openDaf(t,daf,amud,opts);
 }
+$("confirmYesBtn").addEventListener("click",function(){
+  if(!pendingIdent) return;
+  var p=pendingIdent; pendingIdent=null;
+  addHistory(p.t,p.daf,p.amud,currentImage);
+  openDaf(p.t,p.daf,p.amud,p.opts);
+});
+$("confirmManualBtn").addEventListener("click",function(){
+  pendingIdent=null;
+  show("homeView");
+  $("manualPanel").classList.remove("hidden");
+  $("manualPanel").scrollIntoView({behavior:"smooth",block:"center"});
+});
 
 /* ---------- history (this visit) ---------- */
 var history=[];
@@ -642,9 +687,12 @@ function openDaf(t,daf,amud,opts){
   $("identifiedTitle").textContent=(opts.identified?"זיהינו: ":"")+dafLabel(t,daf,amud);
   var sub=[];
   if(opts.firstWords) sub.push("הדף נפתח במילים: ״"+opts.firstWords+"״");
-  if(opts.confidence!=null){
+  if(typeof opts.confidence==="number"){
     var pct=opts.confidence<=1?Math.round(opts.confidence*100):Math.round(opts.confidence);
     sub.push("ביטחון הזיהוי: "+pct+"%");
+  }else if(typeof opts.confidence==="string" && opts.confidence.trim()){
+    var confHe={low:"נמוך",medium:"בינוני",high:"גבוה"}[opts.confidence.trim().toLowerCase()];
+    if(confHe) sub.push("ביטחון הזיהוי: "+confHe);
   }
   if(opts.manual) sub.push("נבחר ידנית");
   sub.push("אם זה לא הדף שצילמתם — צלמו שוב או עברו לעמוד הסמוך.");
